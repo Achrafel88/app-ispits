@@ -16,7 +16,7 @@ def required(name):
     # Stop at startup rather than run with a missing or guessable secret
     value = os.environ.get(name)
     if not value:
-        raise RuntimeError(f"{name} is not set. Copy .env.example to .env and fill it in.")
+        raise RuntimeError(f"{name} is not set. Run: python make_env.py")
     return value
 
 app = Flask(__name__)
