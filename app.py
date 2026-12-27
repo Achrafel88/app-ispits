@@ -1,15 +1,28 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
-import csv, io
+import csv, hmac, io, os
 import pandas as pd
 from io import StringIO, BytesIO
+from dotenv import load_dotenv
+
+load_dotenv()
+
+
+def required(name):
+    # Stop at startup rather than run with a missing or guessable secret
+    value = os.environ.get(name)
+    if not value:
+        raise RuntimeError(f"{name} is not set. Copy .env.example to .env and fill it in.")
+    return value
 
 app = Flask(__name__)
-app.secret_key = "REMOVED"
+app.secret_key = required('FLASK_SECRET')
+ADMIN_USERNAME = required('ADMIN_USERNAME')
+ADMIN_PASSWORD = required('ADMIN_PASSWORD')
 
 # Configure MySQL
-app.config['SQLALCHEMY_DATABASE_URI'] = 'mysql+pymysql://root:@localhost/student_db'
+app.config['SQLALCHEMY_DATABASE_URI'] = required('DATABASE_URL')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 
 db = SQLAlchemy(app)
@@ -35,7 +48,9 @@ def login():
     if request.method == 'POST':
         username = request.form['username']
         password = request.form['password']
-        if username == "Badr" and password == "REMOVED":
+        valid_user = hmac.compare_digest(username.encode(), ADMIN_USERNAME.encode())
+        valid_password = hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
+        if valid_user and valid_password:
             session['logged_in'] = True
             flash("welcome", "success")  
             return redirect(url_for('dashboard'))
