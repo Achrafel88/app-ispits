@@ -1,7 +1,10 @@
 from flask import Flask, render_template, request, redirect, url_for, session, flash, send_file
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
-import csv, hmac, io, os
+from flask_wtf.csrf import CSRFError, CSRFProtect
+from werkzeug.security import check_password_hash
+import csv, hashlib, hmac, io, os
+from datetime import timedelta
 import pandas as pd
 from io import StringIO, BytesIO
 from dotenv import load_dotenv
@@ -19,7 +22,18 @@ def required(name):
 app = Flask(__name__)
 app.secret_key = required('FLASK_SECRET')
 ADMIN_USERNAME = required('ADMIN_USERNAME')
-ADMIN_PASSWORD = required('ADMIN_PASSWORD')
+ADMIN_PASSWORD_HASH = required('ADMIN_PASSWORD_HASH')
+if not ADMIN_PASSWORD_HASH.startswith(('scrypt:', 'pbkdf2:')):
+    raise RuntimeError("ADMIN_PASSWORD_HASH must be a hash. Run: python make_env.py")
+
+# Session cookie: HTTPS only, invisible to scripts, not sent by other sites, 30 minutes idle
+app.config.update(
+    SESSION_COOKIE_SECURE=os.environ.get('SESSION_COOKIE_SECURE', '1') != '0',
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    PERMANENT_SESSION_LIFETIME=timedelta(minutes=30),
+)
+csrf = CSRFProtect(app)
 
 # Configure MySQL
 app.config['SQLALCHEMY_DATABASE_URI'] = required('DATABASE_URL')
@@ -41,6 +55,42 @@ class Student(db.Model):
     phone = db.Column(db.String(20))
     option = db.Column(db.String(50))
 
+# ---------------- Access control ----------------
+# Everything needs an admin session unless it is listed here, so a new route is protected by default.
+PUBLIC_ENDPOINTS = {'login', 'static'}
+
+
+def admin_mark():
+    # Tied to the current password: changing it ends every open session
+    return hmac.new(app.secret_key.encode(), ADMIN_PASSWORD_HASH.encode(), hashlib.sha256).hexdigest()
+
+
+def is_admin():
+    return hmac.compare_digest(str(session.get('admin', '')), admin_mark())
+
+
+@app.before_request
+def require_admin():
+    if request.endpoint in PUBLIC_ENDPOINTS or is_admin():
+        return None
+    session.clear()
+    return redirect(url_for('login'))
+
+
+@app.after_request
+def protect_response(response):
+    if request.endpoint != 'static':
+        response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.errorhandler(CSRFError)
+def csrf_failed(error):
+    return 'This form has expired. Go back, reload the page and try again.', 400
+
+
 # ------------------ Routes ------------------
 
 @app.route('/', methods=['GET', 'POST'])
@@ -49,9 +99,11 @@ def login():
         username = request.form['username']
         password = request.form['password']
         valid_user = hmac.compare_digest(username.encode(), ADMIN_USERNAME.encode())
-        valid_password = hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode())
+        valid_password = check_password_hash(ADMIN_PASSWORD_HASH, password)
         if valid_user and valid_password:
-            session['logged_in'] = True
+            session.clear()
+            session.permanent = True
+            session['admin'] = admin_mark()
             flash("welcome", "success")  
             return redirect(url_for('dashboard'))
         else:
@@ -59,11 +111,14 @@ def login():
     return render_template('login.html')
 
 
+@app.route('/logout', methods=['POST'])
+def logout():
+    session.clear()
+    return redirect(url_for('login'))
+
+
 @app.route('/dashboard')
 def dashboard():
-    if not session.get('logged_in'):
-        return redirect(url_for('login'))
-
     search_first = request.args.get('firstname', '')
     search_last = request.args.get('lastname', '')
     search_option = request.args.get('option', '')
@@ -116,7 +171,7 @@ def add_student():
 
 @app.route('/edit/<int:id>', methods=['GET', 'POST'])
 def edit_student(id):
-    student = Student.query.get(id)
+    student = db.get_or_404(Student, id)
     if request.method == 'POST':
         student.firstname = request.form['firstname']
         student.lastname = request.form['lastname']
@@ -133,9 +188,9 @@ def edit_student(id):
     return render_template('edit.html', student=student)
 
 
-@app.route('/delete/<int:id>')
+@app.route('/delete/<int:id>', methods=['POST'])
 def delete_student(id):
-    student = Student.query.get(id)
+    student = db.get_or_404(Student, id)
     db.session.delete(student)
     db.session.commit()
     flash("Student deleted successfully!", "danger")
@@ -203,4 +258,4 @@ def export_excel():
 
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(debug=os.environ.get('FLASK_DEBUG') == '1')

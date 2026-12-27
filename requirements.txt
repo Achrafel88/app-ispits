@@ -7,3 +7,4 @@ Flask-Migrate==4.0.7
 gunicorn==22.0.0
 pandas==2.3.2
 XlsxWriter==3.2.9
+Flask-WTF==1.2.2
